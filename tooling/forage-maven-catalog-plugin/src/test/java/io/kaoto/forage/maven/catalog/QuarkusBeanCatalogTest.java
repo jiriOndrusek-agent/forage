@@ -1,0 +1,110 @@
+package io.kaoto.forage.maven.catalog;
+
+import java.util.List;
+import java.util.Map;
+import io.kaoto.forage.catalog.model.ConfigEntry;
+import io.kaoto.forage.core.common.QuarkusBean;
+
+import org.junit.jupiter.api.Test;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+/** The catalog build reads a module descriptor's {@code quarkusBean()} and rejects one naming what does not exist. */
+class QuarkusBeanCatalogTest {
+
+    private static final String DESCRIPTOR = "com.acme.AcmeModuleDescriptor";
+
+    private static final List<String> CREATE = List.of("#class:com.acme.Client#connect('{url}')");
+
+    /** The module "acme" with the keys url, mode and store.path. */
+    private static final List<ForageComponent> ACME =
+            List.of(component("forage.acme.url", "forage.acme.mode", "forage.acme.store.path"));
+
+    @Test
+    void readsAValidBean() throws Exception {
+        QuarkusBean bean = new QuarkusBean(
+                CREATE,
+                Map.of("mode", List.of("mode"), "store.path", List.of("store.resource")),
+                Map.of("store", "#class:com.acme.Store"),
+                List.of(),
+                List.of("com.acme:acme"),
+                List.of("store.path"),
+                Map.of("", List.of("url"), "store", List.of("store.path")),
+                Map.of("mode", List.of("FAST", "SLOW")),
+                List.of("--initialize-at-run-time=com.acme.Netty"));
+
+        var read = CatalogGenerator.quarkusBean(ACME, DESCRIPTOR, "acme", bean);
+
+        assertThat(read.getCreate()).isEqualTo(CREATE);
+        assertThat(read.getNested()).containsEntry("store", "#class:com.acme.Store");
+        assertThat(read.getRequires()).containsOnlyKeys("", "store");
+        assertThat(read.getValues()).containsEntry("mode", List.of("FAST", "SLOW"));
+        assertThat(read.getNativeBuildArgs()).containsExactly("--initialize-at-run-time=com.acme.Netty");
+    }
+
+    @Test
+    void rejectsAnUnknownKeyInAnAlternative() {
+        QuarkusBean bean = bean(List.of("#class:com.acme.Client#connect('{host}')"), Map.of(), Map.of(), Map.of());
+
+        assertRejected(bean, "lists forage.acme.host, not a config entry");
+    }
+
+    @Test
+    void rejectsAnUnknownKeyOfAProperty() {
+        QuarkusBean bean = bean(CREATE, Map.of("timeout", List.of("timeout")), Map.of(), Map.of());
+
+        assertRejected(bean, "lists forage.acme.timeout, not a config entry");
+    }
+
+    @Test
+    void rejectsAnUnknownRequiredKey() {
+        QuarkusBean bean = bean(CREATE, Map.of(), Map.of("", List.of("host")), Map.of());
+
+        assertRejected(bean, "lists forage.acme.host, not a config entry");
+    }
+
+    @Test
+    void rejectsRequiredKeysOfNoNestedBean() {
+        QuarkusBean bean = bean(CREATE, Map.of(), Map.of("trust", List.of("url")), Map.of());
+
+        assertRejected(bean, "requires keys for trust, not a nested bean");
+    }
+
+    @Test
+    void rejectsTheValuesOfAnUnknownKey() {
+        QuarkusBean bean = bean(CREATE, Map.of(), Map.of(), Map.of("speed", List.of("FAST")));
+
+        assertRejected(bean, "lists forage.acme.speed, not a config entry");
+    }
+
+    @Test
+    void rejectsABeanWithoutAlternative() {
+        QuarkusBean bean = bean(List.of(), Map.of(), Map.of(), Map.of());
+
+        assertRejected(bean, "has no create alternative");
+    }
+
+    /** A bean without nested beans, reflection, index dependencies, resources or native build arguments. */
+    private static QuarkusBean bean(
+            List<String> create,
+            Map<String, List<String>> properties,
+            Map<String, List<String>> requires,
+            Map<String, List<String>> values) {
+        return new QuarkusBean(
+                create, properties, Map.of(), List.of(), List.of(), List.of(), requires, values, List.of());
+    }
+
+    private static void assertRejected(QuarkusBean bean, String message) {
+        assertThatThrownBy(() -> CatalogGenerator.quarkusBean(ACME, DESCRIPTOR, "acme", bean))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessage(DESCRIPTOR + ".quarkusBean() " + message);
+    }
+
+    private static ForageComponent component(String... keys) {
+        ForageComponent component = new ForageComponent();
+        component.setConfigurationProperties(List.of(keys).stream()
+                .map(key -> new ConfigEntry(key, "string", key, false))
+                .toList());
+        return component;
+    }
+}
