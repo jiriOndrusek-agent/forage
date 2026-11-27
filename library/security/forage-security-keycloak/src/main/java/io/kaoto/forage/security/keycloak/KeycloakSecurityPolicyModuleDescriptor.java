@@ -19,7 +19,7 @@ public class KeycloakSecurityPolicyModuleDescriptor
 
     /** Why the Quarkus export keeps this module on {@code forage.*}. Read by the catalog build. */
     public String quarkusUnsupportedReason() {
-        return "quarkus-oidc secures HTTP endpoints, it does not create the Camel route policy";
+        return "the security policy factory it shares has no properties file, default bean name or dependencies in the Forage catalog yet";
     }
 
     @Override
