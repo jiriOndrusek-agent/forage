@@ -190,6 +190,14 @@ Files are searched in this order:
 2. Current working directory
 3. Classpath
 
+!!! note "Quarkus export"
+    An app exported with `camel export --runtime=quarkus` does not read the module files of the JDBC
+    datasources and the default Artemis connection factory: the export writes their values as `quarkus.*`
+    keys. A module file mounted later in `FORAGE_CONFIG_DIR`, the working directory or `~/.forage` is
+    ignored, and the app logs a warning naming it. Set the keys as `FORAGE_*`, `-Dforage.*` or in
+    `config/application.properties` instead, or export with `FORAGE_QUARKUS_TRANSLATION_SKIP=true`.
+    See the [migration guide](../guides/migration.md#upgrading-to-164).
+
 ### Organizing Properties
 
 You can put all configuration in a single `application.properties` file:
