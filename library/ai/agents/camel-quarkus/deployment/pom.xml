@@ -4,7 +4,7 @@
     <parent>
         <groupId>io.kaoto.forage</groupId>
         <artifactId>agent-camel-quarkus</artifactId>
-        <version>1.6.3-SNAPSHOT</version>
+        <version>1.6.4-SNAPSHOT</version>
     </parent>
 
     <artifactId>forage-quarkus-agent-deployment</artifactId>
@@ -34,6 +34,18 @@
             <groupId>io.kaoto.forage</groupId>
             <artifactId>forage-agent</artifactId>
             <version>${project.version}</version>
+        </dependency>
+
+        <!-- Test dependencies -->
+        <dependency>
+            <groupId>org.junit.jupiter</groupId>
+            <artifactId>junit-jupiter</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.assertj</groupId>
+            <artifactId>assertj-core</artifactId>
+            <scope>test</scope>
         </dependency>
 
     </dependencies>

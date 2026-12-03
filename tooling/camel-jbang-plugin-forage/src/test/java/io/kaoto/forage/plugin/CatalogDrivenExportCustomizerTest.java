@@ -59,6 +59,36 @@ class CatalogDrivenExportCustomizerTest {
     }
 
     @Test
+    void testQuarkusModule_hasNoForageArtifacts() throws Exception {
+        CatalogDrivenExportCustomizer customizer = createCustomizer("forage.ds1.jdbc.db.kind=postgresql\n"
+                        + "forage.ds1.jdbc.url=jdbc:postgresql://localhost/test\n"
+                        + "forage.agent.model.kind=ollama\n")
+                .quarkusModules(Set.of("jdbc"));
+
+        Set<String> deps = customizer.resolveRuntimeDependencies(RuntimeType.QUARKUS);
+        assertThat(deps).noneMatch(d -> d.contains("forage-jdbc") || d.contains("forage-quarkus-jdbc"));
+        assertThat(deps).contains("camel:jdbc");
+        assertThat(deps).anyMatch(d -> d.contains("quarkus-jdbc-postgresql"));
+        // other modules keep their Forage artifacts
+        assertThat(deps).anyMatch(d -> d.startsWith("mvn:io.kaoto.forage:") && d.contains("agent"));
+    }
+
+    @Test
+    void testQuarkusJms_addsPooledJmsOnlyForPoolEnabled() throws Exception {
+        String artemis = "forage.jms.kind=artemis\nforage.jms.broker.url=tcp://localhost:61616\n";
+        Set<String> deps =
+                createCustomizer(artemis).quarkusModules(Set.of("jms")).resolveRuntimeDependencies(RuntimeType.QUARKUS);
+        assertThat(deps).noneMatch(d -> d.startsWith("mvn:io.kaoto.forage:") || d.contains("quarkus-pooled-jms"));
+        assertThat(deps).anyMatch(d -> d.contains("quarkus-artemis-jms"));
+
+        deps = createCustomizer(artemis + "forage.jms.pool.enabled=true\n")
+                .quarkusModules(Set.of("jms"))
+                .resolveRuntimeDependencies(RuntimeType.QUARKUS);
+        assertThat(deps).noneMatch(d -> d.startsWith("mvn:io.kaoto.forage:"));
+        assertThat(deps).anyMatch(d -> d.contains("quarkus-pooled-jms"));
+    }
+
+    @Test
     void testNoProperties_isNotEnabled() throws Exception {
         // Empty temp dir, no properties
         System.setProperty("user.dir", tempDir.getAbsolutePath());
@@ -87,10 +117,53 @@ class CatalogDrivenExportCustomizerTest {
         Set<String> deps = customizer.resolveRuntimeDependencies(RuntimeType.QUARKUS);
         // Should include quarkus variant GAV
         assertThat(deps).anyMatch(d -> d.contains("forage-quarkus-jdbc"));
-        // Should include camel-quarkus-sql (additional dependency)
-        assertThat(deps).anyMatch(d -> d.contains("camel-quarkus-sql"));
+        // Should include the Camel Quarkus extensions (additional dependencies) in the form Camel JBang
+        // uses for the components of a route, so that the exported pom.xml declares each of them once
+        assertThat(deps).contains("camel:sql", "camel:jdbc");
+        assertThat(deps).noneMatch(d -> d.contains("camel-quarkus-"));
         // Should include quarkus-jdbc-postgresql (bean runtime dependency)
         assertThat(deps).anyMatch(d -> d.contains("quarkus-jdbc-postgresql"));
+    }
+
+    @Test
+    void testToJBangDependency() {
+        RuntimeType quarkus = RuntimeType.QUARKUS;
+        assertThat(CatalogDrivenExportCustomizer.toJBangDependency(
+                        "mvn:org.apache.camel.quarkus:camel-quarkus-sql", quarkus))
+                .isEqualTo("camel:sql");
+        assertThat(CatalogDrivenExportCustomizer.toJBangDependency(
+                        "org.apache.camel.quarkus:camel-quarkus-cxf-soap", quarkus))
+                .isEqualTo("camel:cxf-soap");
+        // An explicit version is kept
+        assertThat(CatalogDrivenExportCustomizer.toJBangDependency(
+                        "mvn:org.apache.camel.quarkus:camel-quarkus-sql:3.40.0", quarkus))
+                .isEqualTo("mvn:org.apache.camel.quarkus:camel-quarkus-sql:3.40.0");
+        // Deployment and support artifacts have no Camel component counterpart
+        assertThat(CatalogDrivenExportCustomizer.toJBangDependency(
+                        "org.apache.camel.quarkus:camel-quarkus-sql-deployment", quarkus))
+                .isEqualTo("mvn:org.apache.camel.quarkus:camel-quarkus-sql-deployment");
+        assertThat(CatalogDrivenExportCustomizer.toJBangDependency(
+                        "org.apache.camel.quarkus:camel-quarkus-support-spring", quarkus))
+                .isEqualTo("mvn:org.apache.camel.quarkus:camel-quarkus-support-spring");
+        assertThat(CatalogDrivenExportCustomizer.toJBangDependency("io.quarkus:quarkus-jdbc-h2", quarkus))
+                .isEqualTo("mvn:io.quarkus:quarkus-jdbc-h2");
+        assertThat(CatalogDrivenExportCustomizer.toJBangDependency("mvn:io.kaoto.forage:forage-jdbc:1.0", quarkus))
+                .isEqualTo("mvn:io.kaoto.forage:forage-jdbc:1.0");
+        assertThat(CatalogDrivenExportCustomizer.toJBangDependency(null, quarkus))
+                .isNull();
+    }
+
+    @ParameterizedTest
+    @EnumSource(
+            value = RuntimeType.class,
+            names = {"MAIN", "SPRING_BOOT"})
+    void testToJBangDependencyKeepsCoordinatesOutsideQuarkus(RuntimeType runtime) {
+        // Only Quarkus exports map camel:<name> back to the Camel Quarkus extension
+        assertThat(CatalogDrivenExportCustomizer.toJBangDependency(
+                        "org.apache.camel.quarkus:camel-quarkus-sql", runtime))
+                .isEqualTo("mvn:org.apache.camel.quarkus:camel-quarkus-sql");
+        assertThat(CatalogDrivenExportCustomizer.toJBangDependency("org.apache.camel:camel-sql", runtime))
+                .isEqualTo("mvn:org.apache.camel:camel-sql");
     }
 
     @Test
@@ -123,8 +196,8 @@ class CatalogDrivenExportCustomizerTest {
         Set<String> deps = customizer.resolveRuntimeDependencies(RuntimeType.QUARKUS);
         // Should include quarkus JMS variant GAV
         assertThat(deps).anyMatch(d -> d.contains("forage-quarkus-jms"));
-        // Should include camel-quarkus-jms (additional dependency)
-        assertThat(deps).anyMatch(d -> d.contains("camel-quarkus-jms"));
+        // Should include camel-quarkus-jms (additional dependency) as camel:jms
+        assertThat(deps).contains("camel:jms");
         // Should include quarkus-artemis-jms (bean runtime dependency)
         assertThat(deps).anyMatch(d -> d.contains("quarkus-artemis-jms"));
     }

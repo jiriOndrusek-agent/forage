@@ -3,9 +3,13 @@ package io.kaoto.forage.jdbc.common;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.ServiceLoader;
+import java.util.Set;
 import java.util.function.Function;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import io.agroal.api.AgroalDataSource;
 import io.kaoto.forage.core.common.AuxiliaryBeanDescriptor;
 import io.kaoto.forage.core.common.ForageModuleDescriptor;
@@ -25,6 +29,15 @@ import io.kaoto.forage.jdbc.common.idempotent.ForageJdbcMessageIdRepository;
  * @since 1.1
  */
 public class JdbcModuleDescriptor implements ForageModuleDescriptor<DataSourceFactoryConfig, DataSourceProvider> {
+
+    private static final Logger LOG = LoggerFactory.getLogger(JdbcModuleDescriptor.class);
+
+    /**
+     * Quarkus database kinds whose XA datasource takes the JDBC URL and the driver properties as they are configured
+     * without XA. The MariaDB and H2 XA datasources have almost no setters, so XA would drop their driver properties
+     * (for example MariaDB's {@code sslMode}); DB2 and Oracle need the special handling of their Forage providers.
+     */
+    private static final Set<String> QUARKUS_XA_DB_KINDS = Set.of("postgresql", "mysql", "mssql");
 
     @Override
     public String modulePrefix() {
@@ -61,6 +74,80 @@ public class JdbcModuleDescriptor implements ForageModuleDescriptor<DataSourceFa
         return config.transactionEnabled();
     }
 
+    /**
+     * A Forage key (after {@code forage.[<name>.]jdbc.}; ending with {@code .}: a map) written as a Quarkus key
+     * ({@code {name}}: the quoted configuration name) with the value of {@code value} and a unit ({@code S},
+     * {@code M} or empty).
+     */
+    public record QuarkusProperty(
+            String forageKey, String quarkusKey, String unit, Function<DataSourceFactoryConfig, Object> value) {}
+
+    private static final List<QuarkusProperty> QUARKUS_PROPERTIES = List.of(
+            new QuarkusProperty("db.kind", "quarkus.datasource.{name}.db-kind", "", DataSourceFactoryConfig::dbKind),
+            new QuarkusProperty(
+                    "password", "quarkus.datasource.{name}.password", "", DataSourceFactoryConfig::password),
+            new QuarkusProperty(
+                    "username", "quarkus.datasource.{name}.username", "", DataSourceFactoryConfig::username),
+            new QuarkusProperty("url", "quarkus.datasource.{name}.jdbc.url", "", DataSourceFactoryConfig::jdbcUrl),
+            new QuarkusProperty(
+                    "pool.initial.size",
+                    "quarkus.datasource.{name}.jdbc.initial-size",
+                    "",
+                    DataSourceFactoryConfig::initialSize),
+            new QuarkusProperty(
+                    "pool.min.size", "quarkus.datasource.{name}.jdbc.min-size", "", DataSourceFactoryConfig::minSize),
+            new QuarkusProperty(
+                    "pool.max.size", "quarkus.datasource.{name}.jdbc.max-size", "", DataSourceFactoryConfig::maxSize),
+            new QuarkusProperty(
+                    "pool.acquisition.timeout.seconds",
+                    "quarkus.datasource.{name}.jdbc.acquisition-timeout",
+                    "S",
+                    DataSourceFactoryConfig::acquisitionTimeoutSeconds),
+            new QuarkusProperty(
+                    "pool.validation.timeout.seconds",
+                    "quarkus.datasource.{name}.jdbc.validation-query-timeout",
+                    "S",
+                    DataSourceFactoryConfig::validationTimeoutSeconds),
+            new QuarkusProperty(
+                    "pool.leak.timeout.minutes",
+                    "quarkus.datasource.{name}.jdbc.leak-detection-interval",
+                    "M",
+                    DataSourceFactoryConfig::leakTimeoutMinutes),
+            new QuarkusProperty(
+                    "properties.",
+                    "quarkus.datasource.{name}.jdbc.additional-jdbc-properties.",
+                    "",
+                    DataSourceFactoryConfig::driverProperties));
+
+    /**
+     * The Forage keys {@link #translateProperties} writes as one Quarkus key each (the transaction keys are not
+     * listed). Read by the catalog build.
+     */
+    public List<QuarkusProperty> quarkusProperties() {
+        return QUARKUS_PROPERTIES;
+    }
+
+    /**
+     * Forage keys (after {@code forage.[<name>.]jdbc.}) the export needs non-blank: blank, the export keeps the module
+     * on {@code forage.*} (an empty Quarkus {@code jdbc.url} would start Dev Services or fail without naming the key).
+     * Read by the catalog build.
+     */
+    public List<String> quarkusRequiredProperties() {
+        return List.of("url");
+    }
+
+    /**
+     * The Forage key (after {@code forage.[<name>.]jdbc.}) selecting the bean, the kinds the export translates with the
+     * Quarkus keys each adds ({@code null}: any kind with a Quarkus driver in the catalog), and whether only the default
+     * configuration is translated.
+     */
+    public record QuarkusSelector(String forageKey, Map<String, Map<String, String>> kinds, boolean defaultOnly) {}
+
+    /** The selector of the Quarkus export. Read by the catalog build. */
+    public QuarkusSelector quarkusSelector() {
+        return new QuarkusSelector("db.kind", null, false);
+    }
+
     @Override
     public Map<String, String> translateProperties(String prefix, DataSourceFactoryConfig config) {
         Map<String, String> props = new HashMap<>();
@@ -69,25 +156,20 @@ public class JdbcModuleDescriptor implements ForageModuleDescriptor<DataSourceFa
         String effectivePrefix = prefix != null ? prefix : defaultBeanName();
         quarkusPrefix += "\"" + effectivePrefix + "\".";
 
-        putIfNotEmpty(props, quarkusPrefix + "db-kind", config.dbKind());
-        putIfNotEmpty(props, quarkusPrefix + "password", config.password());
-        putIfNotEmpty(props, quarkusPrefix + "username", config.username());
-        putIfNotEmpty(props, quarkusPrefix + "jdbc.url", config.jdbcUrl());
-        props.put(quarkusPrefix + "jdbc.initial-size", String.valueOf(config.initialSize()));
-        props.put(quarkusPrefix + "jdbc.min-size", String.valueOf(config.minSize()));
-        props.put(quarkusPrefix + "jdbc.max-size", String.valueOf(config.maxSize()));
-        props.put(quarkusPrefix + "jdbc.acquisition-timeout", config.acquisitionTimeoutSeconds() + "S");
-        props.put(quarkusPrefix + "jdbc.validation-query-timeout", config.validationTimeoutSeconds() + "S");
-        props.put(quarkusPrefix + "jdbc.leak-detection-interval", config.leakTimeoutMinutes() + "M");
-        // Quote the key: driver property names can contain dots (e.g. oracle.jdbc.ReadTimeout)
-        for (Map.Entry<String, String> driverProperty :
-                config.driverProperties().entrySet()) {
-            props.put(
-                    quarkusPrefix + "jdbc.additional-jdbc-properties.\"" + driverProperty.getKey() + "\"",
-                    driverProperty.getValue());
+        String quotedName = "\"" + effectivePrefix + "\"";
+        for (QuarkusProperty property : QUARKUS_PROPERTIES) {
+            String key = property.quarkusKey().replace("{name}", quotedName);
+            Object value = property.value().apply(config);
+            if (value instanceof Map<?, ?> map) {
+                // Quote the key: driver property names can contain dots (e.g. oracle.jdbc.ReadTimeout)
+                map.forEach((k, v) -> props.put(key + "\"" + k + "\"", String.valueOf(v)));
+            } else if (value != null && !String.valueOf(value).isEmpty()) {
+                props.put(key, value + property.unit());
+            }
         }
 
         if (config.transactionEnabled()) {
+            putQuarkusTransactionMode(props, quarkusPrefix, effectivePrefix, config.dbKind());
             props.put(quarkusPrefix + "jdbc.transaction-isolation-level", "READ_COMMITTED");
             props.put(
                     "quarkus.transaction-manager.default-transaction-timeout",
@@ -123,6 +205,31 @@ public class JdbcModuleDescriptor implements ForageModuleDescriptor<DataSourceFa
         }
 
         return props;
+    }
+
+    /**
+     * Uses XA, as on plain Camel and Spring Boot: by default Quarkus enlists a non-XA connection, and the database
+     * takes part in the JTA transaction without a two-phase commit. Only for {@link #QUARKUS_XA_DB_KINDS}.
+     */
+    private static void putQuarkusTransactionMode(
+            Map<String, String> props, String quarkusPrefix, String name, String dbKind) {
+        if (QUARKUS_XA_DB_KINDS.contains(quarkusDbKind(dbKind))) {
+            props.put(quarkusPrefix + "jdbc.transactions", "xa");
+        } else {
+            LOG.warn(
+                    "Datasource '{}' ({}) has transactions enabled, but Forage does not switch it to XA on Quarkus:"
+                            + " unless quarkus.datasource.\"{}\".jdbc.transactions is set, it joins JTA transactions"
+                            + " without a two-phase commit",
+                    name,
+                    dbKind,
+                    name);
+        }
+    }
+
+    /** Normalizes a database kind the way Quarkus does ({@code DatabaseKind.normalize}). */
+    private static String quarkusDbKind(String dbKind) {
+        String kind = dbKind.toLowerCase(Locale.ROOT).trim();
+        return "pg".equals(kind) || "pgsql".equals(kind) ? "postgresql" : kind;
     }
 
     /**

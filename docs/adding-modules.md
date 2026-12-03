@@ -279,6 +279,7 @@ public class MyModuleDescriptor implements ForageModuleDescriptor<MyModuleConfig
 - `modulePrefix()` must match the segment after `forage.` in property names
 - `translateProperties()` is only needed when Quarkus creates the primary bean natively — return empty map if Forage creates all beans
 - `auxiliaryBeans()` returns beans that must be created alongside the primary bean (e.g., aggregation repositories for JDBC)
+- Quarkus export: declare either `quarkusProperties()` (with `quarkusIgnoredProperties()`, `quarkusHandledProperties()`, `quarkusRequiredProperties()` and `quarkusSelector()` as needed) or `quarkusUnsupportedReason()`. The catalog build reads them by name into the catalog's `quarkus*` fields; `QuarkusPropertiesCatalogTest` in `forage-catalog` fails a descriptor with neither. See `JdbcModuleDescriptor` and `JmsModuleDescriptor`
 
 ---
 
@@ -488,6 +489,8 @@ public class ForageMyModuleManagedBeanFactories implements RuntimeManagedBeanFac
 ```
 
 Register it in the runtime module's `META-INF/services/io.kaoto.forage.core.common.RuntimeManagedBeanFactories`.
+The declaration only applies to a Camel Quarkus CamelContext. On plain Camel, for example while `camel export`
+runs the routes with the Quarkus runtime modules on the classpath, the plain factory still creates the beans.
 
 On Spring Boot no such declaration is needed when the starter registers Spring beans: the plain factory looks the bean
 up in the Camel registry, which sees the Spring context, and skips it.
