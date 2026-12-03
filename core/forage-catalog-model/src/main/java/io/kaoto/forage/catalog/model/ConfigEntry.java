@@ -75,6 +75,14 @@ public class ConfigEntry {
     @JsonInclude(JsonInclude.Include.NON_DEFAULT)
     private boolean quarkusHandled;
 
+    /**
+     * The export needs a value for this entry, though Forage reads it as optional (e.g. the broker URL of Artemis).
+     * Only written when {@code true}.
+     */
+    @JsonProperty("quarkusRequired")
+    @JsonInclude(JsonInclude.Include.NON_DEFAULT)
+    private boolean quarkusRequired;
+
     /** The entry selects the bean (the kind) of a module the export translates. Only written on that entry. */
     @JsonProperty("quarkusSelector")
     private QuarkusSelector quarkusSelector;
@@ -206,6 +214,14 @@ public class ConfigEntry {
 
     public void setQuarkusHandled(boolean quarkusHandled) {
         this.quarkusHandled = quarkusHandled;
+    }
+
+    public boolean isQuarkusRequired() {
+        return quarkusRequired;
+    }
+
+    public void setQuarkusRequired(boolean quarkusRequired) {
+        this.quarkusRequired = quarkusRequired;
     }
 
     public QuarkusSelector getQuarkusSelector() {
